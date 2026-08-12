@@ -15,6 +15,7 @@ import com.tongji.auth.api.dto.TokenRefreshRequest;
 import com.tongji.auth.api.dto.TokenResponse;
 import com.tongji.auth.model.ClientInfo;
 import com.tongji.auth.service.AuthService;
+import com.tongji.auth.api.dto.SecurityEventResponse;
 import com.tongji.auth.token.JwtService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -124,6 +125,39 @@ public class AuthController {
     @PostMapping("/password/reset")
     public ResponseEntity<Void> resetPassword(@Valid @RequestBody PasswordResetRequest request) {
         authService.resetPassword(request);
+        return ResponseEntity.noContent().build();
+    }
+
+    /**
+     * 上报账号疑似被盗，立即使旧 Access/Refresh Token 失效，并返回新令牌对。
+     *
+     * <p>接口由 Spring Security 要求 Bearer JWT 认证；新 access token 的 iat 严格
+     * 大于本次安全时间戳，避免同秒安全规则将其误判为旧令牌。</p>
+     *
+     * @param jwt 当前认证 JWT。
+     * @param httpRequest 用于记录来源 IP。
+     * @return 安全时间戳和替换令牌对。
+     */
+    @PostMapping("/security/report-compromised")
+    public SecurityEventResponse reportCompromised(
+            @AuthenticationPrincipal Jwt jwt,
+            HttpServletRequest httpRequest
+    ) {
+        long userId = jwtService.extractUserId(jwt);
+        return authService.reportCompromised(userId, resolveClient(httpRequest));
+    }
+
+    /**
+     * 登出当前用户的全部设备，立即使旧 Access/Refresh Token 失效。
+     *
+     * @param jwt 当前认证 JWT。
+     * @param httpRequest 用于记录来源 IP。
+     * @return HTTP 204。
+     */
+    @PostMapping("/logout-all")
+    public ResponseEntity<Void> logoutAll(@AuthenticationPrincipal Jwt jwt, HttpServletRequest httpRequest) {
+        long userId = jwtService.extractUserId(jwt);
+        authService.logoutAll(userId, resolveClient(httpRequest));
         return ResponseEntity.noContent().build();
     }
 

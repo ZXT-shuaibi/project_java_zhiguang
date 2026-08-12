@@ -12,6 +12,8 @@ import org.springframework.security.oauth2.jwt.JwtEncoder;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.time.Instant;
+
 class JwtServiceTest {
 
     private JwtService jwtService;
@@ -44,10 +46,13 @@ class JwtServiceTest {
         Jwt accessJwt = jwtService.decode(tokenPair.accessToken());
         assertThat(jwtService.extractTokenType(accessJwt)).isEqualTo("access");
         assertThat(jwtService.extractUserId(accessJwt)).isEqualTo(123L);
+        assertThat(accessJwt.getIssuedAt()).isNotNull();
+        assertThat(accessJwt.getIssuedAt()).isBetween(Instant.now().minusSeconds(5), Instant.now().plusSeconds(1));
 
         Jwt refreshJwt = jwtService.decode(tokenPair.refreshToken());
         assertThat(jwtService.extractTokenType(refreshJwt)).isEqualTo("refresh");
         assertThat(jwtService.extractUserId(refreshJwt)).isEqualTo(123L);
         assertThat(jwtService.extractTokenId(refreshJwt)).isEqualTo(tokenPair.refreshTokenId());
+        assertThat(refreshJwt.getIssuedAt()).isEqualTo(accessJwt.getIssuedAt());
     }
 }

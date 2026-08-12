@@ -46,8 +46,22 @@ public class JwtService {
      * @return 令牌对与对应过期时间及刷新令牌 ID。
      */
     public TokenPair issueTokenPair(User user) {
+        return issueTokenPair(user, Instant.now(clock));
+    }
+
+    /**
+     * 在指定签发时间为用户签发一对令牌。
+     *
+     * <p>该重载仅供安全事件响应使用：被盗号上报写入安全时间戳 T 后，新令牌必须
+     * 使用严格大于 T 的 {@code iat}，否则会因 {@code iat <= T} 规则被立即拒绝。
+     * 常规登录与刷新仍使用 {@link #issueTokenPair(User)} 的当前 UTC 时间。</p>
+     *
+     * @param user 用户实体。
+     * @param issuedAt 显式签发时间。
+     * @return 令牌对与对应过期时间及刷新令牌 ID。
+     */
+    public TokenPair issueTokenPair(User user, Instant issuedAt) {
         String refreshTokenId = UUID.randomUUID().toString();
-        Instant issuedAt = Instant.now(clock);
         Instant accessExpiresAt = issuedAt.plus(properties.getJwt().getAccessTokenTtl());
         Instant refreshExpiresAt = issuedAt.plus(properties.getJwt().getRefreshTokenTtl());
 

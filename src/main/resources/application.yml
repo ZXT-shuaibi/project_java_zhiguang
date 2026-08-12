@@ -1,0 +1,7 @@
+auth:
+  security-timestamp:
+    enabled: true
+    ttl-factor: 2
+    buffer: 5m
+    local-cache-ttl: 2s
+    fail-closed: false

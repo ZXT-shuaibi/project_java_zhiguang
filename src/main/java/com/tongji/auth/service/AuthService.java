@@ -1,6 +1,5 @@
 package com.tongji.auth.service;
 
-import lombok.RequiredArgsConstructor;
 import com.tongji.auth.api.dto.AuthResponse;
 import com.tongji.auth.api.dto.AuthUserResponse;
 import com.tongji.auth.api.dto.LoginRequest;
@@ -10,14 +9,17 @@ import com.tongji.auth.api.dto.SendCodeRequest;
 import com.tongji.auth.api.dto.SendCodeResponse;
 import com.tongji.auth.api.dto.TokenRefreshRequest;
 import com.tongji.auth.api.dto.TokenResponse;
+import com.tongji.auth.api.dto.SecurityEventResponse;
 import com.tongji.auth.audit.LoginLogService;
 import com.tongji.auth.config.AuthProperties;
 import com.tongji.common.exception.BusinessException;
 import com.tongji.common.exception.ErrorCode;
 import com.tongji.auth.model.ClientInfo;
 import com.tongji.auth.model.IdentifierType;
+import com.tongji.auth.model.SecurityEventType;
 import com.tongji.auth.token.JwtService;
 import com.tongji.auth.token.RefreshTokenStore;
+import com.tongji.auth.token.SecurityTimestampStore;
 import com.tongji.auth.token.TokenPair;
 import com.tongji.user.domain.User;
 import com.tongji.user.service.UserService;
@@ -34,6 +36,7 @@ import org.springframework.util.StringUtils;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.Clock;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
@@ -54,7 +57,6 @@ import org.springframework.security.oauth2.jwt.JwtException;
  * 依赖：UserService、VerificationService、PasswordEncoder、JwtService、RefreshTokenStore、LoginLogService、AuthProperties。
  */
 @Service
-@RequiredArgsConstructor
 public class AuthService {
 
     private final UserService userService;
@@ -64,6 +66,52 @@ public class AuthService {
     private final RefreshTokenStore refreshTokenStore;
     private final LoginLogService loginLogService;
     private final AuthProperties authProperties;
+    private final AuthSecurityEventService securityEventService;
+    private final UserSecurityLock userSecurityLock;
+    private final SecurityTimestampStore securityTimestampStore;
+    private final Clock clock;
+
+    public AuthService(
+            UserService userService,
+            VerificationService verificationService,
+            PasswordEncoder passwordEncoder,
+            JwtService jwtService,
+            RefreshTokenStore refreshTokenStore,
+            LoginLogService loginLogService,
+            AuthProperties authProperties,
+            AuthSecurityEventService securityEventService,
+            UserSecurityLock userSecurityLock,
+            SecurityTimestampStore securityTimestampStore
+    ) {
+        this(userService, verificationService, passwordEncoder, jwtService, refreshTokenStore, loginLogService,
+                authProperties, securityEventService, userSecurityLock, securityTimestampStore, Clock.systemUTC());
+    }
+
+    AuthService(
+            UserService userService,
+            VerificationService verificationService,
+            PasswordEncoder passwordEncoder,
+            JwtService jwtService,
+            RefreshTokenStore refreshTokenStore,
+            LoginLogService loginLogService,
+            AuthProperties authProperties,
+            AuthSecurityEventService securityEventService,
+            UserSecurityLock userSecurityLock,
+            SecurityTimestampStore securityTimestampStore,
+            Clock clock
+    ) {
+        this.userService = userService;
+        this.verificationService = verificationService;
+        this.passwordEncoder = passwordEncoder;
+        this.jwtService = jwtService;
+        this.refreshTokenStore = refreshTokenStore;
+        this.loginLogService = loginLogService;
+        this.authProperties = authProperties;
+        this.securityEventService = securityEventService;
+        this.userSecurityLock = userSecurityLock;
+        this.securityTimestampStore = securityTimestampStore;
+        this.clock = clock;
+    }
 
     /**
      * 发送验证码并返回过期信息。
@@ -124,8 +172,7 @@ public class AuthService {
         }
 
         userService.createUser(user);
-        TokenPair tokenPair = jwtService.issueTokenPair(user);
-        storeRefreshToken(user.getId(), tokenPair);
+        TokenPair tokenPair = issueAndStoreSecurityAwareTokenPair(user);
         loginLogService.record(user.getId(), identifier, "REGISTER", clientInfo.ip(), clientInfo.userAgent(), "SUCCESS");
 
         return new AuthResponse(mapUser(user), mapToken(tokenPair));
@@ -148,24 +195,29 @@ public class AuthService {
         if (userOptional.isEmpty()) {
             throw new BusinessException(ErrorCode.IDENTIFIER_NOT_FOUND);
         }
-        User user = userOptional.get();
-        String channel;
-        if (StringUtils.hasText(request.password())) {
-            channel = "PASSWORD";
-            if (!StringUtils.hasText(user.getPasswordHash()) || !passwordEncoder.matches(request.password(), user.getPasswordHash())) {
-                loginLogService.record(user.getId(), identifier, channel, clientInfo.ip(), clientInfo.userAgent(), "FAILED");
-                throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
-            }
-        } else if (StringUtils.hasText(request.code())) {
-            channel = "CODE";
-            ensureVerificationSuccess(verificationService.verify(VerificationScene.LOGIN, identifier, request.code()));
-        } else {
+        long userId = userOptional.get().getId();
+        if (!StringUtils.hasText(request.password()) && !StringUtils.hasText(request.code())) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "请提供验证码或密码");
         }
-        TokenPair tokenPair = jwtService.issueTokenPair(user);
-        storeRefreshToken(user.getId(), tokenPair);
-        loginLogService.record(user.getId(), identifier, channel, clientInfo.ip(), clientInfo.userAgent(), "SUCCESS");
-        return new AuthResponse(mapUser(user), mapToken(tokenPair));
+        return userSecurityLock.withUserLock(userId, () -> {
+            User user = findUserById(userId)
+                    .orElseThrow(() -> new BusinessException(ErrorCode.IDENTIFIER_NOT_FOUND));
+            String channel;
+            if (StringUtils.hasText(request.password())) {
+                channel = "PASSWORD";
+                if (!StringUtils.hasText(user.getPasswordHash()) || !passwordEncoder.matches(request.password(), user.getPasswordHash())) {
+                    loginLogService.record(user.getId(), identifier, channel, clientInfo.ip(), clientInfo.userAgent(), "FAILED");
+                    throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
+                }
+            } else {
+                channel = "CODE";
+                ensureVerificationSuccess(verificationService.verify(VerificationScene.LOGIN, identifier, request.code()));
+            }
+            TokenPair tokenPair = issueSecurityAwareTokenPair(user);
+            storeRefreshToken(user.getId(), tokenPair);
+            loginLogService.record(user.getId(), identifier, channel, clientInfo.ip(), clientInfo.userAgent(), "SUCCESS");
+            return new AuthResponse(mapUser(user), mapToken(tokenPair));
+        });
     }
 
     /**
@@ -191,12 +243,17 @@ public class AuthService {
             throw new BusinessException(ErrorCode.REFRESH_TOKEN_INVALID);
         }
 
-        User user = findUserById(userId).orElseThrow(() -> new BusinessException(ErrorCode.IDENTIFIER_NOT_FOUND));
-        TokenPair tokenPair = jwtService.issueTokenPair(user);
-        refreshTokenStore.revokeToken(userId, tokenId);
-        storeRefreshToken(userId, tokenPair);
-
-        return mapToken(tokenPair);
+        return userSecurityLock.withUserLock(userId, () -> {
+            if (!refreshTokenStore.isTokenValid(userId, tokenId)
+                    || isTokenInvalidatedBySecurityEvent(jwt, userId)) {
+                throw new BusinessException(ErrorCode.REFRESH_TOKEN_INVALID);
+            }
+            User user = findUserById(userId).orElseThrow(() -> new BusinessException(ErrorCode.IDENTIFIER_NOT_FOUND));
+            TokenPair tokenPair = issueSecurityAwareTokenPair(user);
+            refreshTokenStore.revokeToken(userId, tokenId);
+            storeRefreshToken(userId, tokenPair);
+            return mapToken(tokenPair);
+        });
     }
 
     /**
@@ -209,13 +266,16 @@ public class AuthService {
             if (Objects.equals("refresh", jwtService.extractTokenType(jwt))) {
                 long userId = jwtService.extractUserId(jwt);
                 String tokenId = jwtService.extractTokenId(jwt);
-                refreshTokenStore.revokeToken(userId, tokenId);
+                userSecurityLock.withUserLock(userId, () -> {
+                    refreshTokenStore.revokeToken(userId, tokenId);
+                    return null;
+                });
             }
         });
     }
 
     /**
-     * 使用验证码重置密码并使刷新令牌失效。
+     * 使用验证码重置密码并使全部旧令牌失效。
      *
      * @param request 重置请求，包含：标识类型与值、验证码、新密码。
      * @throws BusinessException 当标识不存在、验证码失败或密码策略不满足时抛出。
@@ -224,12 +284,45 @@ public class AuthService {
         validateIdentifier(request.identifierType(), request.identifier());
         validatePassword(request.newPassword());
         String identifier = normalizeIdentifier(request.identifierType(), request.identifier());
-        User user = findUserByIdentifier(request.identifierType(), identifier)
+        User matchingUser = findUserByIdentifier(request.identifierType(), identifier)
                 .orElseThrow(() -> new BusinessException(ErrorCode.IDENTIFIER_NOT_FOUND));
-        ensureVerificationSuccess(verificationService.verify(VerificationScene.RESET_PASSWORD, identifier, request.code()));
-        user.setPasswordHash(passwordEncoder.encode(request.newPassword().trim()));
-        userService.updatePassword(user);
-        refreshTokenStore.revokeAll(user.getId());
+        userSecurityLock.withUserLock(matchingUser.getId(), () -> {
+            User user = findUserById(matchingUser.getId())
+                    .orElseThrow(() -> new BusinessException(ErrorCode.IDENTIFIER_NOT_FOUND));
+            ensureVerificationSuccess(verificationService.verify(VerificationScene.RESET_PASSWORD, identifier, request.code()));
+            // 先完成旧会话失效，避免密码已更新而 Redis 安全事件失败的半完成状态。
+            securityEventService.invalidateAllAccessTokens(user.getId(), SecurityEventType.PASSWORD_RESET, null);
+            user.setPasswordHash(passwordEncoder.encode(request.newPassword().trim()));
+            userService.updatePassword(user);
+            return null;
+        });
+    }
+
+    /**
+     * 上报账号被盗，撤销全部旧令牌并返回可立即使用的替换令牌。
+     *
+     * @param userId 当前认证用户 ID。
+     * @param clientInfo 请求来源信息，用于脱敏审计。
+     * @return 安全时间戳及已写入 refresh 白名单的替换令牌对。
+     */
+    public SecurityEventResponse reportCompromised(long userId, ClientInfo clientInfo) {
+        User user = findUserById(userId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.IDENTIFIER_NOT_FOUND));
+        return userSecurityLock.withUserLock(userId, () -> {
+            SecurityEventTokenResult result = securityEventService.reportCompromisedAndIssueReplacement(user, clientInfo.ip());
+            storeRefreshToken(userId, result.tokenPair());
+            return new SecurityEventResponse(result.securityTimestamp(), mapToken(result.tokenPair()));
+        });
+    }
+
+    /**
+     * 使当前用户的所有设备立即下线。
+     *
+     * @param userId 当前认证用户 ID。
+     * @param clientInfo 请求来源信息，用于脱敏审计。
+     */
+    public void logoutAll(long userId, ClientInfo clientInfo) {
+        securityEventService.invalidateAllAccessTokens(userId, SecurityEventType.LOGOUT_ALL, clientInfo.ip());
     }
 
     /**
@@ -368,6 +461,49 @@ public class AuthService {
             ttl = Duration.ZERO;
         }
         refreshTokenStore.storeToken(userId, tokenPair.refreshTokenId(), ttl);
+    }
+
+    private TokenPair issueAndStoreSecurityAwareTokenPair(User user) {
+        return userSecurityLock.withUserLock(user.getId(), () -> {
+            TokenPair tokenPair = issueSecurityAwareTokenPair(user);
+            storeRefreshToken(user.getId(), tokenPair);
+            return tokenPair;
+        });
+    }
+
+    private TokenPair issueSecurityAwareTokenPair(User user) {
+        long now = Instant.now(clock).getEpochSecond();
+        long minimumIssuedAt = readSecurityTimestampForIssuance(user.getId())
+                .stream()
+                .map(timestamp -> timestamp + 1)
+                .findFirst()
+                .orElse(now);
+        return jwtService.issueTokenPair(user, Instant.ofEpochSecond(Math.max(now, minimumIssuedAt)));
+    }
+
+    private boolean isTokenInvalidatedBySecurityEvent(Jwt jwt, long userId) {
+        Instant issuedAt = jwt.getIssuedAt();
+        if (issuedAt == null) {
+            return true;
+        }
+        return readSecurityTimestampForIssuance(userId)
+                .stream()
+                .anyMatch(timestamp -> issuedAt.getEpochSecond() <= timestamp);
+    }
+
+    private java.util.OptionalLong readSecurityTimestampForIssuance(long userId) {
+        AuthProperties.SecurityTimestamp securityTimestamp = authProperties.getSecurityTimestamp();
+        if (!securityTimestamp.isEnabled()) {
+            return java.util.OptionalLong.empty();
+        }
+        try {
+            return securityTimestampStore.getSecurityTimestampFresh(userId);
+        } catch (RuntimeException ex) {
+            if (securityTimestamp.isFailClosed()) {
+                throw ex;
+            }
+            return java.util.OptionalLong.empty();
+        }
     }
 
     /**

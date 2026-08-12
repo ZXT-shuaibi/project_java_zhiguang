@@ -9,6 +9,7 @@ import org.springframework.security.config.annotation.web.configuration.EnableWe
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
@@ -28,6 +29,12 @@ import java.util.List;
 @EnableWebSecurity
 @EnableMethodSecurity
 public class SecurityConfig {
+
+    private final com.tongji.auth.security.SecurityTimestampValidationFilter securityTimestampValidationFilter;
+
+    public SecurityConfig(com.tongji.auth.security.SecurityTimestampValidationFilter securityTimestampValidationFilter) {
+        this.securityTimestampValidationFilter = securityTimestampValidationFilter;
+    }
 
     /**
      * 配置 Spring Security 过滤链。
@@ -67,7 +74,8 @@ public class SecurityConfig {
                         ).permitAll()
                         .anyRequest().authenticated()
                 )
-                .oauth2ResourceServer(oauth -> oauth.jwt(Customizer.withDefaults()));
+                .oauth2ResourceServer(oauth -> oauth.jwt(Customizer.withDefaults()))
+                .addFilterAfter(securityTimestampValidationFilter, BearerTokenAuthenticationFilter.class);
         return http.build();
     }
 
