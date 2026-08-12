@@ -24,6 +24,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -171,9 +172,17 @@ public class KnowPostServiceImpl implements KnowPostService {
         if (updated == 0) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "草稿不存在或无权限");
         }
-        try {
-            userCounterService.incrementPosts(creatorId, 1);
-        } catch (Exception ignored) {}
+        // 发布后的文章数以数据库事实重建为准。不能在重建可能已包含新文章后再做增量，否则会双计数。
+        TransactionSynchronizationManager.registerSynchronization(new org.springframework.transaction.support.TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                try {
+                    userCounterService.requestRebuild(creatorId);
+                } catch (Exception ignored) {
+                    // 后续读取仍会按需投递重建。
+                }
+            }
+        });
 
         // 发布成功后触发一次预索引，减少首次问答冷启动
         try {

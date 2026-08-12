@@ -34,6 +34,11 @@ public interface CounterService {
     Map<String, Map<String, Long>> getCountsBatch(String entityType, List<String> entityIds, List<String> metrics);
 
     /**
+     * 从位图事实层统计单个实体的指定指标。该方法仅供后台纠偏使用，禁止放入请求读取路径。
+     */
+    long countBitmapFacts(String metric, String entityType, String entityId);
+
+    /**
      * 判断是否点赞/收藏（位图）。
      */
     boolean isLiked(String entityType, String entityId, long userId);

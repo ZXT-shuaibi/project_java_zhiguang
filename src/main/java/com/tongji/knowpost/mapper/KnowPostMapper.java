@@ -47,4 +47,9 @@ public interface KnowPostMapper {
 
     // 列出我的已发布知文ID列表
     List<Long> listMyPublishedIds(@Param("creatorId") long creatorId);
+
+    /** 按主键顺序分批读取已发布内容，避免后台重建将全部文章 ID 装入内存。 */
+    List<Long> listMyPublishedIdsAfter(@Param("creatorId") long creatorId,
+                                       @Param("afterId") long afterId,
+                                       @Param("limit") int limit);
 }

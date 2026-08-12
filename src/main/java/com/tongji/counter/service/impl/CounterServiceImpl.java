@@ -8,6 +8,8 @@ import com.tongji.counter.event.CounterEvent;
 import com.tongji.counter.event.CounterEventProducer;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.RedisCallback;
+import org.springframework.data.redis.core.Cursor;
+import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
@@ -116,7 +118,8 @@ public class CounterServiceImpl implements CounterService {
         // 分片内位偏移
         long bit = BitmapShard.bitOf(uid);
         String bmKey = CounterKeys.bitmapKey(metric, etype, eid, chunk);
-        List<String> keys = List.of(bmKey);
+        // 位图与分片索引在同一 Lua 中写入，重建无需扫描全库。
+        List<String> keys = List.of(bmKey, CounterKeys.bitmapChunksKey(metric, etype, eid));
         List<String> args = List.of(String.valueOf(bit), add ? "add" : "remove");
         Long changed = redis.execute(toggleScript, keys, args.toArray());
         boolean ok = changed == 1L;
@@ -280,6 +283,17 @@ public class CounterServiceImpl implements CounterService {
     }
 
     /**
+     * 从位图分片事实层统计单个实体计数，仅供后台用户计数重建调用。
+     */
+    @Override
+    public long countBitmapFacts(String metric, String entityType, String entityId) {
+        if (!CounterSchema.SUPPORTED_METRICS.contains(metric)) {
+            return 0L;
+        }
+        return bitCountShardsPipelined(metric, entityType, entityId);
+    }
+
+    /**
      * 是否点赞判定：基于分片位图在分片内做位测试。
      * 毫秒级读取，不依赖计数快照。
      */
@@ -414,18 +428,28 @@ public class CounterServiceImpl implements CounterService {
 
     /**
      * 基于位图分片进行管道化 BITCOUNT 汇总，用于按事实重建计数。
-     * 说明：当前使用 KEYS 枚举分片（生产建议维护索引集合），结果按分片 BITCOUNT 求和。
+     * 优先读取分片索引；历史数据首次访问时才用 SCAN 补建索引，之后不再扫描全库。
      */
     private long bitCountShardsPipelined(String metric, String etype, String eid) {
-        String pattern = String.format("bm:%s:%s:%s:*", metric, etype, eid);
-        // 生产环境建议以索引集合替代 KEYS
-        Set<String> keys = redis.keys(pattern); 
-        if (keys.isEmpty()) return 0L;
+        String chunksKey = CounterKeys.bitmapChunksKey(metric, etype, eid);
+        String initializedKey = CounterKeys.bitmapChunksInitializedKey(metric, etype, eid);
+        if (!Boolean.TRUE.equals(redis.hasKey(initializedKey))) {
+            initializeLegacyChunkIndex(metric, etype, eid, chunksKey, initializedKey);
+        }
+        Set<String> chunks = redis.opsForSet().members(chunksKey);
+        if (chunks == null || chunks.isEmpty()) return 0L;
 
         // 管道批量 BITCOUNT 汇总
         List<Object> res = redis.executePipelined((RedisCallback<Object>) connection -> {
-            for (String k : keys) {
-                connection.stringCommands().bitCount(k.getBytes(StandardCharsets.UTF_8));
+            for (String chunk : chunks) {
+                long chunkId;
+                try {
+                    chunkId = Long.parseLong(chunk);
+                } catch (NumberFormatException ex) {
+                    continue;
+                }
+                String key = CounterKeys.bitmapKey(metric, etype, eid, chunkId);
+                connection.stringCommands().bitCount(key.getBytes(StandardCharsets.UTF_8));
             }
             return null;
         });
@@ -439,15 +463,40 @@ public class CounterServiceImpl implements CounterService {
         return sum;
     }
 
+    /** 历史位图首次重建时补建索引，逐项写入集合，不在 JVM 中积累全部键。 */
+    private void initializeLegacyChunkIndex(String metric, String etype, String eid,
+                                            String chunksKey, String initializedKey) {
+        String pattern = String.format("bm:%s:%s:%s:*", metric, etype, eid);
+        redis.execute((RedisCallback<Void>) connection -> {
+            ScanOptions options = ScanOptions.scanOptions().match(pattern).count(200).build();
+            try (Cursor<byte[]> cursor = connection.scan(options)) {
+                while (cursor.hasNext()) {
+                    String key = new String(cursor.next(), StandardCharsets.UTF_8);
+                    int delimiter = key.lastIndexOf(':');
+                    if (delimiter >= 0 && delimiter < key.length() - 1) {
+                        connection.setCommands().sAdd(chunksKey.getBytes(StandardCharsets.UTF_8),
+                                key.substring(delimiter + 1).getBytes(StandardCharsets.UTF_8));
+                    }
+                }
+            }
+            connection.stringCommands().set(initializedKey.getBytes(StandardCharsets.UTF_8),
+                    "1".getBytes(StandardCharsets.UTF_8));
+            return null;
+        });
+    }
+
     // Redis 内嵌 Lua（Redis 5/6 的 Lua 5.1），位图原子切换（分片内偏移）
     private static final String TOGGLE_LUA = """
             local bmKey = KEYS[1]
+            local chunkIndexKey = KEYS[2]
             local offset = tonumber(ARGV[1])
             local op = ARGV[2] -- 'add' or 'remove'
             local prev = redis.call('GETBIT', bmKey, offset)
             if op == 'add' then
               if prev == 1 then return 0 end
               redis.call('SETBIT', bmKey, offset, 1)
+              local chunk = string.match(bmKey, '([^:]+)$')
+              redis.call('SADD', chunkIndexKey, chunk)
               return 1
             elseif op == 'remove' then
               if prev == 0 then return 0 end
