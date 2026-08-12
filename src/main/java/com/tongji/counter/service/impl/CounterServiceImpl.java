@@ -6,6 +6,7 @@ import com.tongji.counter.schema.BitmapShard;
 import com.tongji.counter.service.CounterService;
 import com.tongji.counter.event.CounterEvent;
 import com.tongji.counter.event.CounterEventProducer;
+import com.tongji.monitoring.MonitoringMetrics;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.Cursor;
@@ -43,6 +44,7 @@ public class CounterServiceImpl implements CounterService {
     private final CounterEventProducer eventProducer;
     private final ApplicationEventPublisher eventPublisher;
     private final RedissonClient redisson;
+    private final MonitoringMetrics monitoringMetrics;
     @Value("${counter.rebuild.lock.ttl-ms:5000}")
     private long lockTtlMs;
     @Value("${counter.rebuild.rate.permits:3}")
@@ -54,11 +56,16 @@ public class CounterServiceImpl implements CounterService {
     @Value("${counter.rebuild.backoff.max-ms:30000}")
     private long backoffMaxMs;
 
-    public CounterServiceImpl(StringRedisTemplate redis, CounterEventProducer eventProducer, ApplicationEventPublisher eventPublisher, RedissonClient redisson) {
+    public CounterServiceImpl(StringRedisTemplate redis,
+                              CounterEventProducer eventProducer,
+                              ApplicationEventPublisher eventPublisher,
+                              RedissonClient redisson,
+                              MonitoringMetrics monitoringMetrics) {
         this.redis = redis;
         this.eventProducer = eventProducer;
         this.eventPublisher = eventPublisher;
         this.redisson = redisson;
+        this.monitoringMetrics = monitoringMetrics;
         this.toggleScript = new DefaultRedisScript<>();
         this.toggleScript.setResultType(Long.class);
         // 位图状态原子切换，仅在状态变化时返回 1
@@ -122,13 +129,18 @@ public class CounterServiceImpl implements CounterService {
         List<String> keys = List.of(bmKey, CounterKeys.bitmapChunksKey(metric, etype, eid));
         List<String> args = List.of(String.valueOf(bit), add ? "add" : "remove");
         Long changed = redis.execute(toggleScript, keys, args.toArray());
-        boolean ok = changed == 1L;
+        boolean ok = Long.valueOf(1L).equals(changed);
+        monitoringMetrics.increment("counter.bitmap.toggle",
+                "metric", metric,
+                "operation", add ? "add" : "remove",
+                "result", ok ? "changed" : "unchanged");
         if (ok) {
             int delta = add ? 1 : -1;
             // 产出计数事件（异步聚合），分区按实体维度保证同实体事件顺序
-            eventProducer.publish(CounterEvent.of(etype, eid, metric, idx, uid, delta));
+            CounterEvent event = CounterEvent.of(etype, eid, metric, idx, uid, delta);
+            eventProducer.publish(event);
             // 本地事件：触发缓存失效/旁路更新等快速路径
-            eventPublisher.publishEvent(CounterEvent.of(etype, eid, metric, idx, uid, delta));
+            eventPublisher.publishEvent(event);
         }
         return ok;
     }
@@ -148,9 +160,11 @@ public class CounterServiceImpl implements CounterService {
         Map<String, Long> result = new LinkedHashMap<>();
 
         if (needRebuild) {
+            monitoringMetrics.increment("counter.sds.rebuild", "result", "triggered");
             log.info("计数结构不存在，需要重建");
             // 限流与指数退避：避免在热点实体上触发重建风暴
             if (inBackoff(entityType, entityId)) {
+                monitoringMetrics.increment("counter.sds.rebuild", "result", "backoff");
                 for (String m : metrics) {
                     result.put(m, 0L);
                 }
@@ -158,6 +172,7 @@ public class CounterServiceImpl implements CounterService {
             }
 
             if (!allowedByRateLimiter(entityType, entityId)) {
+                monitoringMetrics.increment("counter.sds.rebuild", "result", "rate_limited");
                 escalateBackoff(entityType, entityId);
                 for (String m : metrics) {
                     result.put(m, 0L);
@@ -174,6 +189,7 @@ public class CounterServiceImpl implements CounterService {
                 // 使用 Redisson 看门狗机制：不指定租期，自动续约（由 Redisson 的 lockWatchdogTimeout 控制）
                 locked = lock.tryLock(0L, TimeUnit.MILLISECONDS);
                 if (!locked) {
+                    monitoringMetrics.increment("counter.sds.rebuild", "result", "lock_busy");
                     escalateBackoff(entityType, entityId);
                     for (String m : metrics) {
                         result.put(m, 0L);
@@ -188,7 +204,9 @@ public class CounterServiceImpl implements CounterService {
                     if (idx == null) {
                         continue;
                     }
-                    long sum = bitCountShardsPipelined(m, entityType, entityId);
+                    long sum = monitoringMetrics.record("counter.sds.bitcount",
+                            () -> bitCountShardsPipelined(m, entityType, entityId),
+                            "metric", m);
                     writeInt32BE(newSds, idx * CounterSchema.FIELD_SIZE, sum);
                     result.put(m, sum);
                     rebuildFields.add(String.valueOf(idx));
@@ -200,8 +218,10 @@ public class CounterServiceImpl implements CounterService {
                     redis.opsForHash().delete(aggKey, rebuildFields.toArray());
                 }
                 resetBackoff(entityType, entityId);
+                monitoringMetrics.increment("counter.sds.rebuild", "result", "success");
             } catch (InterruptedException ie) {
                 Thread.currentThread().interrupt();
+                monitoringMetrics.increment("counter.sds.rebuild", "result", "interrupted");
                 escalateBackoff(entityType, entityId);
                 for (String m : metrics) {
                     result.put(m, 0L);
@@ -256,6 +276,9 @@ public class CounterServiceImpl implements CounterService {
             }
             return null;
         });
+        if (raws == null) {
+            raws = List.of();
+        }
 
         int expectedLen = CounterSchema.SCHEMA_LEN * CounterSchema.FIELD_SIZE;
         for (int i = 0; i < entityIds.size(); i++) {
@@ -453,6 +476,9 @@ public class CounterServiceImpl implements CounterService {
             }
             return null;
         });
+        if (res == null) {
+            res = List.of();
+        }
         long sum = 0L;
 
         for (Object o : res) {

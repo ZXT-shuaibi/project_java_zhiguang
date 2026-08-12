@@ -5,3 +5,12 @@ auth:
     buffer: 5m
     local-cache-ttl: 2s
     fail-closed: false
+
+monitoring:
+  replay-enabled: false
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics

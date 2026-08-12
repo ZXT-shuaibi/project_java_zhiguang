@@ -17,6 +17,9 @@ public class CounterEvent {
     private long userId;
     private int delta; // +1 / -1
 
+    public CounterEvent() {
+    }
+
     public CounterEvent(String entityType, String entityId, String metric, int idx, long userId, int delta) {
         this.entityType = entityType;
         this.entityId = entityId;
