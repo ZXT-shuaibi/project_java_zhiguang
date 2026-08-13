@@ -31,9 +31,12 @@ import java.util.List;
 public class SecurityConfig {
 
     private final com.tongji.auth.security.SecurityTimestampValidationFilter securityTimestampValidationFilter;
+    private final com.tongji.monitoring.MonitoringAuthorizationManager monitoringAuthorizationManager;
 
-    public SecurityConfig(com.tongji.auth.security.SecurityTimestampValidationFilter securityTimestampValidationFilter) {
+    public SecurityConfig(com.tongji.auth.security.SecurityTimestampValidationFilter securityTimestampValidationFilter,
+                          com.tongji.monitoring.MonitoringAuthorizationManager monitoringAuthorizationManager) {
         this.securityTimestampValidationFilter = securityTimestampValidationFilter;
+        this.monitoringAuthorizationManager = monitoringAuthorizationManager;
     }
 
     /**
@@ -58,6 +61,8 @@ public class SecurityConfig {
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/actuator/health", "/actuator/info").permitAll()
+                        .requestMatchers("/actuator/metrics", "/actuator/metrics/**")
+                        .access(monitoringAuthorizationManager)
                         // 公开内容：首页 Feed 不需要登录
                         .requestMatchers("/api/v1/knowposts/feed").permitAll()
                         // 知文详情（公开已发布内容，非公开由服务层校验）

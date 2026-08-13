@@ -26,7 +26,7 @@ public class MonitoringMetrics {
         try {
             return supplier.get();
         } finally {
-            sample.stop(meterRegistry.timer(PREFIX + name, tags));
+            sample.stop(timer(name, tags));
         }
     }
 
@@ -35,7 +35,15 @@ public class MonitoringMetrics {
         try {
             runnable.run();
         } finally {
-            sample.stop(meterRegistry.timer(PREFIX + name, tags));
+            sample.stop(timer(name, tags));
         }
+    }
+
+    private Timer timer(String name, String... tags) {
+        return Timer.builder(PREFIX + name)
+                .tags(tags)
+                .publishPercentiles(0.95)
+                .publishPercentileHistogram()
+                .register(meterRegistry);
     }
 }
