@@ -10,6 +10,7 @@ import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
@@ -249,7 +250,7 @@ public class UserCounterServiceImpl implements UserCounterService {
                 localVerificationWindow.invalidate(userId);
                 return;
             }
-            byte[] raw = redis.execute(connection -> connection.stringCommands()
+            byte[] raw = redis.execute((RedisCallback<byte[]>) connection -> connection.stringCommands()
                     .get(UserCounterKeys.sdsKey(userId).getBytes(java.nio.charset.StandardCharsets.UTF_8)));
             if (raw == null || raw.length != SDS_LENGTH
                     || read32be(raw, 0) != following.longValue()
