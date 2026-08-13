@@ -7,6 +7,7 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
+import org.springframework.beans.factory.annotation.Autowired;
 
 /** 保存自动采样的最近结果，避免管理员请求触发高成本的全项目探测。 */
 @Component
@@ -18,6 +19,18 @@ public class MonitoringSnapshotStore {
     private volatile String lastStatus = "UNKNOWN";
     private volatile String lastError;
 
+    private final MonitoringAlertStore alertStore;
+
+    /** Spring 运行时使用告警存储；保留无参构造器兼容现有单元测试。 */
+    @Autowired
+    public MonitoringSnapshotStore(MonitoringAlertStore alertStore) {
+        this.alertStore = alertStore;
+    }
+
+    public MonitoringSnapshotStore() {
+        this.alertStore = null;
+    }
+
     public void publish(MonitoringSnapshot snapshot) {
         if (snapshot == null) {
             return;
@@ -27,6 +40,9 @@ public class MonitoringSnapshotStore {
         lastSampledAt = snapshot.generatedAt();
         lastStatus = snapshot.overallStatus();
         lastError = null;
+        if (alertStore != null) {
+            alertStore.reconcile(snapshot);
+        }
     }
 
     public void recordFailure(RuntimeException exception) {

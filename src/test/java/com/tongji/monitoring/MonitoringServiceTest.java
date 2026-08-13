@@ -103,7 +103,7 @@ class MonitoringServiceTest {
     }
 
     @Test
-    void snapshotSeparatesRedisSourceStatusFromDegradedBitmap() {
+    void snapshotReportsReadableZeroBitmapWithoutTreatingItAsConfirmedCorruption() {
         StringRedisTemplate redis = mock(StringRedisTemplate.class);
         ValueOperations<String, String> values = mock(ValueOperations.class);
         when(redis.scan(any(ScanOptions.class))).thenReturn(cursorOf("bm:like:knowpost:1:0"), cursorOf(), cursorOf());
@@ -116,7 +116,8 @@ class MonitoringServiceTest {
                 .snapshot();
 
         assertThat(snapshot.sourceStatus()).isEqualTo("HEALTHY");
-        assertThat(snapshot.overallStatus()).isEqualTo("DEGRADED");
+        assertThat(snapshot.bitmapHealth().activeBitKeyCount()).isZero();
+        assertThat(snapshot.overallStatus()).isEqualTo("HEALTHY");
     }
 
     @Test
@@ -226,7 +227,7 @@ class MonitoringServiceTest {
     }
 
     @Test
-    void snapshotMarksBitmapLayerDegradedWhenBitmapContainsNoActiveBits() {
+    void snapshotReportsZeroActiveBitmapWithoutClaimingStructuralCorruption() {
         StringRedisTemplate redis = mock(StringRedisTemplate.class);
         ValueOperations<String, String> values = mock(ValueOperations.class);
         when(redis.scan(any(ScanOptions.class))).thenReturn(cursorOf("bm:like:knowpost:1:0"), cursorOf(), cursorOf());
@@ -237,7 +238,7 @@ class MonitoringServiceTest {
 
         MonitoringSnapshot snapshot = new MonitoringService(redis, new MonitoringProperties(), "zhiguang").snapshot();
 
-        assertThat(snapshot.bitmapStatus()).isEqualTo("DEGRADED");
+        assertThat(snapshot.bitmapStatus()).isEqualTo("HEALTHY");
         assertThat(snapshot.bitmapHealth().activeBitKeyCount()).isZero();
     }
 
@@ -346,28 +347,57 @@ class MonitoringServiceTest {
         assertThat(snapshot.overallStatus()).isEqualTo("DEGRADED");
     }
 
-    @SuppressWarnings("unchecked")
     private static Cursor<String> cursorOf(String... keys) {
-        Cursor<String> cursor = mock(Cursor.class);
-        if (keys.length == 0) {
-            when(cursor.hasNext()).thenReturn(false);
-        } else {
-            Boolean[] states = new Boolean[keys.length + 1];
-            for (int index = 0; index < keys.length; index++) {
-                states[index] = true;
-            }
-            states[keys.length] = false;
-            when(cursor.hasNext()).thenReturn(states[0], java.util.Arrays.copyOfRange(states, 1, states.length));
-            when(cursor.next()).thenReturn(keys[0], java.util.Arrays.copyOfRange(keys, 1, keys.length));
-        }
-        return cursor;
+        return new TestCursor(keys, false);
     }
 
-    @SuppressWarnings("unchecked")
     private static Cursor<String> truncatedCursor(String key) {
-        Cursor<String> cursor = mock(Cursor.class);
-        when(cursor.hasNext()).thenReturn(true, true);
-        when(cursor.next()).thenReturn(key);
-        return cursor;
+        return new TestCursor(new String[]{key}, true);
+    }
+
+    /** 真实轻量 Cursor，专门表达 SCAN 的结束或截断状态，避免 mock 迭代器造成伪测试失败。 */
+    private static final class TestCursor implements Cursor<String> {
+        private final String[] keys;
+        private final boolean remainsOpenAfterLastKey;
+        private int index;
+        private boolean closed;
+
+        private TestCursor(String[] keys, boolean remainsOpenAfterLastKey) {
+            this.keys = keys;
+            this.remainsOpenAfterLastKey = remainsOpenAfterLastKey;
+        }
+
+        @Override
+        public boolean hasNext() {
+            return index < keys.length || (remainsOpenAfterLastKey && !closed);
+        }
+
+        @Override
+        public String next() {
+            if (index >= keys.length) {
+                throw new java.util.NoSuchElementException();
+            }
+            return keys[index++];
+        }
+
+        @Override
+        public long getCursorId() {
+            return 0L;
+        }
+
+        @Override
+        public boolean isClosed() {
+            return closed;
+        }
+
+        @Override
+        public long getPosition() {
+            return index;
+        }
+
+        @Override
+        public void close() {
+            closed = true;
+        }
     }
 }

@@ -48,6 +48,20 @@ class MonitoringControllerTest {
         assertThat(status.sampleCount()).isZero();
     }
 
+    @Test
+    void returnsAlertsOnlyToConfiguredAdministrator() {
+        MonitoringProperties properties = new MonitoringProperties();
+        properties.setAdminUserIds(java.util.Set.of(7L));
+        MonitoringAlertStore alerts = new MonitoringAlertStore();
+        MonitoringController controller = new MonitoringController(
+                mock(MonitoringService.class), new MonitoringAccessService(properties),
+                new MonitoringSnapshotStore(), alerts);
+        Jwt jwt = new Jwt("token", Instant.now(), Instant.now().plusSeconds(60),
+                Map.of("alg", "none"), Map.of("uid", 7L));
+
+        assertThat(controller.alerts(jwt)).isEmpty();
+    }
+
     private MonitoringController controllerWithAdministrator(long userId) {
         MonitoringProperties properties = new MonitoringProperties();
         properties.setAdminUserIds(java.util.Set.of(userId));

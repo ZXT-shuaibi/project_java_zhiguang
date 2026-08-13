@@ -7,6 +7,8 @@ import org.apache.kafka.clients.admin.OffsetSpec;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.common.TopicPartition;
 import org.springframework.boot.autoconfigure.kafka.KafkaProperties;
+import org.springframework.boot.ssl.SslBundles;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
@@ -22,11 +24,27 @@ public class KafkaAdminReplayMonitor implements KafkaReplayMonitor {
 
     private final KafkaProperties kafkaProperties;
     private final MonitoringProperties monitoringProperties;
+    private final SslBundles sslBundles;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public KafkaAdminReplayMonitor(KafkaProperties kafkaProperties,
-                                   MonitoringProperties monitoringProperties) {
+                                   MonitoringProperties monitoringProperties,
+                                   ObjectProvider<SslBundles> sslBundles) {
+        this(kafkaProperties, monitoringProperties, sslBundles.getIfAvailable());
+    }
+
+    /** 未启用 TLS 的单元测试使用空 SSL bundle，覆盖默认 Kafka 配置路径。 */
+    KafkaAdminReplayMonitor(KafkaProperties kafkaProperties,
+                            MonitoringProperties monitoringProperties) {
+        this(kafkaProperties, monitoringProperties, (SslBundles) null);
+    }
+
+    private KafkaAdminReplayMonitor(KafkaProperties kafkaProperties,
+                                    MonitoringProperties monitoringProperties,
+                                    SslBundles sslBundles) {
         this.kafkaProperties = kafkaProperties;
         this.monitoringProperties = monitoringProperties;
+        this.sslBundles = sslBundles;
     }
 
     @Override
@@ -43,7 +61,8 @@ public class KafkaAdminReplayMonitor implements KafkaReplayMonitor {
         }
 
         Duration timeout = effectiveTimeout();
-        Map<String, Object> adminProperties = new LinkedHashMap<>(kafkaProperties.buildAdminProperties());
+        Map<String, Object> adminProperties = new LinkedHashMap<>(
+                kafkaProperties.buildAdminProperties(sslBundles));
         adminProperties.putIfAbsent(AdminClientConfig.CLIENT_ID_CONFIG, "zhiguang-monitoring");
         adminProperties.put(AdminClientConfig.REQUEST_TIMEOUT_MS_CONFIG, timeout.toMillis());
         adminProperties.put(AdminClientConfig.DEFAULT_API_TIMEOUT_MS_CONFIG, timeout.toMillis());

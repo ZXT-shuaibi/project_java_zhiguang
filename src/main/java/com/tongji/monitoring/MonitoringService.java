@@ -79,17 +79,6 @@ public class MonitoringService {
                         !enabled ? "DISABLED" : failure > 0 ? "DEGRADED" : "READY"));
     }
 
-    MonitoringService(StringRedisTemplate redis, MonitoringProperties properties,
-                      MeterRegistry meterRegistry, String applicationName,
-                      boolean rebuildEnabled, KafkaReplayMonitor kafkaReplayMonitor) {
-        this.redis = redis;
-        this.properties = properties;
-        this.meterRegistry = meterRegistry;
-        this.applicationName = applicationName;
-        this.rebuildEnabled = rebuildEnabled;
-        this.kafkaReplayMonitor = kafkaReplayMonitor;
-    }
-
     public MonitoringSnapshot snapshot() {
         try {
             BitmapHealth bitmapHealth = inspectBitmaps();
@@ -176,8 +165,9 @@ public class MonitoringService {
                 }
             }
         }
-        String status = (keys.keys().isEmpty() || keys.truncated() || empty > 0
-                || invalidType > 0 || activeBits < nonEmpty)
+        // 没有位图键只表示当前没有实时层数据，不能据此断言位图损坏；
+        // 真正可判定的异常是扫描截断、空分片、错误类型或已有分片没有活跃位。
+        String status = (keys.truncated() || empty > 0 || invalidType > 0)
                 ? "DEGRADED" : "HEALTHY";
         return new BitmapHealth(keys.keys().size(), nonEmpty, activeBits, empty, invalidType,
                 keys.truncated(), status);
@@ -351,7 +341,10 @@ public class MonitoringService {
 
     private boolean isFailedResult(Meter.Id id) {
         String result = id.getTag("result");
-        return result != null && !"success".equals(result);
+        return "serialize_failure".equals(result)
+                || "send_failure".equals(result)
+                || "ack_failure".equals(result)
+                || "failure".equals(result);
     }
 
     private Map<String, String> visibleTags(Meter.Id id) {

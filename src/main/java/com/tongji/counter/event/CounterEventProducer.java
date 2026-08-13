@@ -4,7 +4,10 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tongji.monitoring.MonitoringMetrics;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.support.SendResult;
 import org.springframework.stereotype.Service;
+
+import java.util.concurrent.CompletableFuture;
 
 @Service
 public class CounterEventProducer {
@@ -23,10 +26,16 @@ public class CounterEventProducer {
     public void publish(CounterEvent event) {
         try {
             String payload = objectMapper.writeValueAsString(event);
-            kafka.send(CounterTopics.EVENTS, payload);
+            CompletableFuture<SendResult<String, String>> future = kafka.send(CounterTopics.EVENTS, payload);
             metrics.increment("counter.kafka.publish",
                     "topic", CounterTopics.EVENTS,
-                    "result", "success");
+                    "result", "accepted");
+            // KafkaTemplate 返回只代表客户端已接收发送请求；必须等待 future 完成才能统计 broker ACK。
+            if (future != null) {
+                future.whenComplete((result, exception) -> metrics.increment("counter.kafka.publish",
+                        "topic", CounterTopics.EVENTS,
+                        "result", exception == null ? "ack_success" : "ack_failure"));
+            }
         } catch (JsonProcessingException e) {
             metrics.increment("counter.kafka.publish",
                     "topic", CounterTopics.EVENTS,
