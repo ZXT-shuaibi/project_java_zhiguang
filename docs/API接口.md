@@ -409,3 +409,54 @@
     - `like` `long`
     - `fav` `long`
 - 示例：`curl "https://host/api/v1/counter/knowpost/123456?metrics=like,fav" -H "Authorization: Bearer <token>"`
+
+## 管理员监控
+
+### 获取项目运行快照
+- 方法：`GET`
+- 路径：`/api/v1/monitoring/snapshot`
+- 鉴权：需要 Access Token，且其 JWT `uid` 必须配置在 `monitoring.admin-user-ids` 白名单中。白名单默认为空，因此未配置管理员时所有请求返回 `403 Forbidden`。
+- 配置：`monitoring.scan-limit` 限制单次快照对每类 Redis 键的最大扫描数量，默认 `500`。生产环境应通过部署配置提供管理员 UID，不能直接依赖默认值。
+- 响应：
+  - `applicationName`：应用名称。
+  - `generatedAt`：快照生成时间，UTC ISO-8601。
+  - `overallStatus`：快照中已检查子系统的总览状态；位图事实层异常、已确认的 Kafka 回放异常、SDS 或聚合键扫描截断时为 `DEGRADED`。Kafka 状态为 `UNKNOWN` 时不改变总览状态。
+  - `sourceStatus`：仅表示 Redis 探测是否可执行；Redis 不可访问时为 `DEGRADED`，不承载位图或 Kafka 子系统异常。
+  - `sdsKeyCount`、`aggKeyCount`：本次受 `scan-limit` 上限约束的 SDS 和聚合键数量，不能视为全量库存键数。
+  - `sdsScanTruncated`、`aggScanTruncated`：对应 Redis 扫描是否因 `scan-limit` 截断；任一为 `true` 时，对应键数量只是样本数量。
+  - `bitmapHealth`：位图事实层基础健康信息。
+    - `scannedKeyCount`、`nonEmptyKeyCount`、`activeBitKeyCount`、`emptyKeyCount`、`invalidTypeKeyCount`：已扫描位图键、包含字节的键、至少存在一个置位 bit 的键、空键和非字符串类型键的数量。
+    - `scanTruncated`：扫描是否因 `scan-limit` 截断。
+    - `status`：仅当已扫描位图键均为非空字符串且至少包含一个置位 bit，并且扫描未被 `scan-limit` 截断时为 `HEALTHY`；空键、全零位图、错误类型、无位图键、扫描截断或 Redis 不可访问时为 `DEGRADED`。
+  - `kafkaReplay`：计数灾备回放消费者状态。
+    - `enabled`：来自 `counter.rebuild.enabled`。
+    - `successCount`、`failureCount`：本进程启动以来 `counter-rebuild` 已埋点的回放成功/失败总数。
+    - `topic`、`consumerGroup`：被检查的 Kafka topic 和消费者组，默认分别为 `counter-events`、`counter-rebuild`。
+    - `partitionCount`、`lag`：Kafka AdminClient 查询到的 topic 分区数，以及各分区 latest offset 减消费者组 committed offset 的非负总和。
+    - `status`：未启用为 `DISABLED`；未开启 lag 检查、未配置 Kafka、消费者组没有为全部分区提交 offset 或 Kafka 不可达为 `UNKNOWN`；存在回放失败或 `lag > 0` 为 `DEGRADED`；其余为 `READY`。
+  - `moduleMetrics`：按应用 context-path 之后的 `/api/v1/{module}` 聚合的真实 HTTP 请求指标，不包含监控接口自身。`monitoring.modules` 中配置的模块即使还没有请求也会返回一项零值指标，防止“无流量”与“未覆盖”混淆。每项包含 `module` 标签、请求 `count`、`failureCount`、两次快照间增量计算的 `qps`、`averageMillis`、`maxMillis` 和 `p95Millis`。
+  - `metrics`：所有已注册 `zhiguang.*` 业务指标，以及 Spring MVC 自动生成的 `http.server.requests` 接口计时器汇总。`count` 和 `failureCount` 为进程累计数；业务指标中所有 `result` 非 `success` 的事件、HTTP `5xx` 请求均计入失败数。`qps` 为连续两次快照间的增量速率，第一次快照为 `0`；计时器提供 `averageMillis`、`maxMillis` 和可用时的 `p95Millis`。
+- 限制：位图检查验证 Redis 可读性、键类型、字节长度和 `BITCOUNT`；“有字节但所有 bit 均为 0”的全零位图会标记为 `DEGRADED`。这仍不等同于逐条关系与位图事实的全量一致性核对，且结果受 `monitoring.scan-limit` 采样上限影响，扫描被截断时必须结合 `scanTruncated` 字段解读。
+- Kafka lag 检查使用带超时的 Kafka AdminClient，不会阻塞业务消费者；Kafka 不可用时只将 `kafkaReplay.status` 标记为 `UNKNOWN`，不会把 Redis 和 Micrometer 指标一起判为不可用。
+- 数据库和 Elasticsearch 的连接/依赖健康状态不伪造到快照字段中；管理员应同时读取受保护的 `/actuator/health`，由 Spring Boot 的 `db`、`elasticsearch` 等健康指示器提供依赖状态。
+- 示例：
+
+```bash
+curl "https://host/api/v1/monitoring/snapshot" \
+  -H "Authorization: Bearer <administrator_access_token>"
+```
+
+### 获取监控采样器状态
+- 方法：`GET`
+- 路径：`/api/v1/monitoring/status`
+- 鉴权：与 `/api/v1/monitoring/snapshot` 相同，仅 `monitoring.admin-user-ids` 白名单中的 JWT `uid` 可访问。
+- 自动采样：应用启动后默认等待 `5` 秒执行第一次采样，随后每 `30` 秒采样一次。可通过 `monitoring.sample-initial-delay-ms` 和 `monitoring.sample-interval-ms` 调整。
+- 响应：
+  - `enabled`：自动采样器是否启用。
+  - `sampleCount`：本进程已经发布的完整项目快照次数。
+  - `lastSampledAt`、`lastStatus`：最近一次完整快照的时间和总体状态。
+  - `lastError`：调度执行中未能生成快照时的异常类型；成功发布新快照后清空。
+  - `snapshotAvailable`：是否已有可供管理员读取的自动采样结果。首次调度前访问 `/snapshot` 会即时采样一次，随后读取最新自动采样结果。
+- QPS 口径：`moduleMetrics` 和 `metrics` 中的 `qps` 由相邻两次自动采样的累计计数差除以两次实际采样时间差得出；首次样本为 `0`。已有快照时管理员读取不会重新触发 Redis、Kafka 的完整检查，也不会改变 QPS 的采样窗口。
+
+- 获取原始运行指标：只有管理员 UID 白名单中的 JWT 才能访问受保护的 `GET /actuator/metrics` 及具体指标端点；`/actuator/health` 和 `/actuator/info` 仍按公开健康检查策略开放。`http.server.requests` 已启用 P95 百分位和直方图，Prometheus 等外部后端可在任意时间窗口上计算稳定的 QPS 与 P95；快照接口的 QPS 仅用于快速巡检。

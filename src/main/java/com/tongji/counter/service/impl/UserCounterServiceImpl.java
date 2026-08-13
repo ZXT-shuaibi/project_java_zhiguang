@@ -250,6 +250,7 @@ public class UserCounterServiceImpl implements UserCounterService {
                 localVerificationWindow.invalidate(userId);
                 return;
             }
+            // 显式指定回调类型，消除 RedisTemplate 对 RedisCallback 与 SessionCallback 的重载歧义。
             byte[] raw = redis.execute((RedisCallback<byte[]>) connection -> connection.stringCommands()
                     .get(UserCounterKeys.sdsKey(userId).getBytes(java.nio.charset.StandardCharsets.UTF_8)));
             if (raw == null || raw.length != SDS_LENGTH

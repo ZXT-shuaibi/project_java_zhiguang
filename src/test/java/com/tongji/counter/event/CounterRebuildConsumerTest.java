@@ -36,4 +36,18 @@ class CounterRebuildConsumerTest {
         assertThat(registry.counter("zhiguang.counter.rebuild.replay",
                 "result", "success").count()).isEqualTo(1.0);
     }
+
+    @Test
+    void replayRecordsFailureMetricWhenMessageCannotBeDeserialized() throws Exception {
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        Acknowledgment ack = mock(Acknowledgment.class);
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        CounterRebuildConsumer consumer = new CounterRebuildConsumer(
+                new ObjectMapper(), redis, new MonitoringMetrics(registry));
+
+        consumer.onMessage("not-json", ack);
+
+        assertThat(registry.counter("zhiguang.counter.rebuild.replay",
+                "result", "failure").count()).isEqualTo(1.0);
+    }
 }

@@ -7,10 +7,34 @@ auth:
     fail-closed: false
 
 monitoring:
-  replay-enabled: false
+  # JWT uid whitelist. Production must supply one or more administrator accounts.
+  admin-user-ids: []
+  # Upper bound for Redis keys scanned per key family in one monitoring request.
+  scan-limit: 500
+  kafka-lag-enabled: true
+  kafka-topic: counter-events
+  kafka-consumer-group: counter-rebuild
+  kafka-timeout: 2s
+  sample-interval-ms: 30000
+  sample-initial-delay-ms: 5000
+  modules:
+    - auth
+    - action
+    - counter
+    - knowposts
+    - profile
+    - relation
+    - search
+    - storage
 
 management:
   endpoints:
     web:
       exposure:
-        include: health,info,metrics
+        include: health,info,metrics,prometheus
+  metrics:
+    distribution:
+      percentiles:
+        http.server.requests: 0.95
+      percentiles-histogram:
+        http.server.requests: true

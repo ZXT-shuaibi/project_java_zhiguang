@@ -38,10 +38,10 @@ public class CounterRebuildConsumer {
             groupId = "counter-rebuild",
             properties = {"auto.offset.reset=earliest"}
     )
-    public void onMessage(String message, Acknowledgment ack) throws Exception {
-        CounterEvent evt = objectMapper.readValue(message, CounterEvent.class);
-        String cntKey = CounterKeys.sdsKey(evt.getEntityType(), evt.getEntityId());
+    public void onMessage(String message, Acknowledgment ack) {
         try {
+            CounterEvent evt = objectMapper.readValue(message, CounterEvent.class);
+            String cntKey = CounterKeys.sdsKey(evt.getEntityType(), evt.getEntityId());
             redis.execute(incrScript, List.of(cntKey),
                     String.valueOf(CounterSchema.SCHEMA_LEN),
                     String.valueOf(CounterSchema.FIELD_SIZE),

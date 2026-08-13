@@ -2,6 +2,8 @@ package com.tongji.counter.config;
 
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.springframework.boot.autoconfigure.kafka.KafkaProperties;
+import org.springframework.boot.ssl.SslBundles;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.kafka.annotation.EnableKafka;
@@ -30,8 +32,10 @@ public class CounterConfig {
     private int rebuildQueueCapacity;
 
     @Bean
-    public ProducerFactory<String, String> stringProducerFactory(KafkaProperties properties) {
-        var props = properties.buildProducerProperties();
+    public ProducerFactory<String, String> stringProducerFactory(KafkaProperties properties,
+                                                                  ObjectProvider<SslBundles> sslBundles) {
+        // 未启用 TLS 时没有 SslBundles Bean；Spring Boot 的重载 API 接受 null 并保留原有属性构建行为。
+        var props = properties.buildProducerProperties(sslBundles.getIfAvailable());
         return new DefaultKafkaProducerFactory<>(props, new StringSerializer(), new StringSerializer()); // 统一字符串序列化
     }
 
@@ -39,7 +43,6 @@ public class CounterConfig {
     public KafkaTemplate<String, String> stringKafkaTemplate(ProducerFactory<String, String> pf) {
         return new KafkaTemplate<>(pf);
     }
-
     /**
      * 用户维度计数重建专用线程池。拒绝任务由调用方吞并，绝不使用 CallerRunsPolicy 占用请求线程。
      */
